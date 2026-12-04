@@ -32,6 +32,46 @@ jobs:
           flutter-version: "3.44.8"
           cache: true
 
+      - name: Cache neural model
+        uses: actions/cache@v4
+        with:
+          path: assets/model/zipformer_p_arabic_v3.int8.onnx
+          key: neural-model-zipformer-p-arabic-v3
+
+      - name: Download neural model
+        run: |
+          set -euo pipefail
+
+          MODEL="assets/model/zipformer_p_arabic_v3.int8.onnx"
+          EXPECTED_SIZE=72705392
+          mkdir -p "$(dirname "$MODEL")"
+
+          if [ ! -f "$MODEL" ] || [ "$(stat -c%s "$MODEL")" -ne "$EXPECTED_SIZE" ]; then
+            echo "Downloading neural model..."
+            curl -fL --retry 3 --retry-delay 5 \
+              -o "$MODEL.tmp" \
+              "https://github.com/Recite-Quran/Natlu/releases/download/models-latest/zipformer_p_arabic_v3.int8.onnx"
+
+            SIZE=$(stat -c%s "$MODEL.tmp")
+            if [ "$SIZE" -ne "$EXPECTED_SIZE" ]; then
+              echo "Unexpected model size: $SIZE bytes (expected $EXPECTED_SIZE)" >&2
+              rm -f "$MODEL.tmp"
+              exit 1
+            fi
+
+            mv "$MODEL.tmp" "$MODEL"
+          else
+            echo "Using cached neural model."
+          fi
+
+          # Declare the model for this CI build only; the repo's pubspec stays clean.
+          if ! grep -q 'assets/model/zipformer_p_arabic_v3.int8.onnx' pubspec.yaml; then
+            sed -i '/^  assets:/a\    - assets/model/zipformer_p_arabic_v3.int8.onnx' pubspec.yaml
+          fi
+
+          ls -lh "$MODEL"
+          grep -n -A8 '^flutter:' pubspec.yaml
+
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
@@ -113,6 +153,13 @@ jobs:
           echo "path=$OUT" >> "$GITHUB_OUTPUT"
           ls -lh "$OUT"
 
+      - name: Verify bundled model
+        run: |
+          set -euo pipefail
+
+          unzip -l "${{ steps.apk.outputs.path }}" | grep -q 'zipformer_p_arabic_v3.int8.onnx'
+          echo "Neural model found in APK."
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -129,6 +176,8 @@ jobs:
           name: ReciteQuran v${{ steps.version.outputs.version }} (build ${{ github.run_number }})
           body: |
             Android APK for commit `${{ github.sha }}`.
+
+            This build includes the bundled ~69 MB neural recitation model, so it works fully offline out of the box.
 
             > This build is signed with a debug key for testing. If Android refuses to update an existing install, uninstall the old version first.
           files: ${{ steps.apk.outputs.path }}
