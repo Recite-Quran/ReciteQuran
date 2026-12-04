@@ -1,0 +1,185 @@
+name: Android APK Release
+
+on:
+  push:
+    branches:
+      - "ReciteQuran-الحمدلله"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.44.8"
+          cache: true
+
+      - name: Cache neural model
+        uses: actions/cache@v4
+        with:
+          path: assets/model/zipformer_p_arabic_v3.int8.onnx
+          key: neural-model-zipformer-p-arabic-v3
+
+      - name: Download neural model
+        run: |
+          set -euo pipefail
+
+          MODEL="assets/model/zipformer_p_arabic_v3.int8.onnx"
+          EXPECTED_SIZE=72705392
+          mkdir -p "$(dirname "$MODEL")"
+
+          if [ ! -f "$MODEL" ] || [ "$(stat -c%s "$MODEL")" -ne "$EXPECTED_SIZE" ]; then
+            echo "Downloading neural model..."
+            curl -fL --retry 3 --retry-delay 5 \
+              -o "$MODEL.tmp" \
+              "https://github.com/Recite-Quran/Natlu/releases/download/models-latest/zipformer_p_arabic_v3.int8.onnx"
+
+            SIZE=$(stat -c%s "$MODEL.tmp")
+            if [ "$SIZE" -ne "$EXPECTED_SIZE" ]; then
+              echo "Unexpected model size: $SIZE bytes (expected $EXPECTED_SIZE)" >&2
+              rm -f "$MODEL.tmp"
+              exit 1
+            fi
+
+            mv "$MODEL.tmp" "$MODEL"
+          else
+            echo "Using cached neural model."
+          fi
+
+          # Declare the model for this CI build only; the repo's pubspec stays clean.
+          if ! grep -q 'assets/model/zipformer_p_arabic_v3.int8.onnx' pubspec.yaml; then
+            sed -i '/^  assets:/a\    - assets/model/zipformer_p_arabic_v3.int8.onnx' pubspec.yaml
+          fi
+
+          ls -lh "$MODEL"
+          grep -n -A8 '^flutter:' pubspec.yaml
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('example/android/**/*.gradle*', 'example/android/gradle.properties', 'example/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Cache debug keystore
+        uses: actions/cache@v4
+        with:
+          path: example/android/app/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Configure debug signing
+        run: |
+          set -euo pipefail
+
+          mkdir -p example/android/app
+
+          if [ ! -f example/android/app/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore example/android/app/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          printf '%s\n' \
+            'storePassword=android' \
+            'keyPassword=android' \
+            'keyAlias=androiddebugkey' \
+            'storeFile=debug.keystore' \
+            > example/android/key.properties
+
+      - name: Read app version
+        id: version
+        run: |
+          set -euo pipefail
+
+          VERSION=$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | cut -d+ -f1)
+
+          if [ -z "$VERSION" ]; then
+            echo "Could not read version from pubspec.yaml" >&2
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building version $VERSION"
+
+      - name: Build release APK
+        working-directory: example
+        run: |
+          set -euo pipefail
+
+          flutter pub get
+          flutter build apk --release \
+            --no-pub \
+            --no-android-gradle-daemon \
+            --build-name="${{ steps.version.outputs.version }}" \
+            --build-number="${{ github.run_number }}"
+
+      - name: Rename APK
+        id: apk
+        run: |
+          set -euo pipefail
+
+          SRC="example/build/app/outputs/flutter-apk/app-release.apk"
+          OUT="ReciteQuran-v${{ steps.version.outputs.version }}-build.${{ github.run_number }}.apk"
+
+          cp "$SRC" "$OUT"
+
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT"
+
+      - name: Verify bundled model
+        run: |
+          set -euo pipefail
+
+          unzip -l "${{ steps.apk.outputs.path }}" | grep -q 'zipformer_p_arabic_v3.int8.onnx'
+          echo "Neural model found in APK."
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReciteQuran-v${{ steps.version.outputs.version }}-build-${{ github.run_number }}
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}-build.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: ReciteQuran v${{ steps.version.outputs.version }} (build ${{ github.run_number }})
+          body: |
+            Android APK for commit `${{ github.sha }}`.
+
+            This build includes the bundled ~69 MB neural recitation model, so it works fully offline out of the box.
+
+            > This build is signed with a debug key for testing. If Android refuses to update an existing install, uninstall the old version first.
+          files: ${{ steps.apk.outputs.path }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
