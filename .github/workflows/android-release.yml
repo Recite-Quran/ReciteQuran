@@ -1,9 +1,6 @@
 name: Android APK Release
 
 on:
-  push:
-    branches:
-      - "ReciteQuran-الحمدلله"
   workflow_dispatch:
 
 permissions:
