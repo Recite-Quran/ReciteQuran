@@ -6,6 +6,16 @@
 
 # ReciteQuran — اتلو القرآن
 ### Real-Time On-Device Quran Recitation Tracking, Tajweed Verification & Voice Navigation for Flutter
+ربنا تقبل منا انك انت السميع العليم
+
+هذا  الموديل يعمل جيدا بفضل الله   
+و لكن يوجد منه النسخه الحديثة TajweedFormer V4
+
+
+الموديل هنا : https://quranlab.ai
+
+المحرك : https://github.com/Iam-Muslim/quran-tarteel
+الباكيدج : https://pub.dev/packages/quran_tarteel
 
 [![License](https://img.shields.io/badge/License-For%20The%20Sake%20Of%20Allah%20Subhanu-purple.svg)](#-sacred-covenant--license-لوجه-الله-تعالى)
 [![pub package](https://img.shields.io/badge/pub.dev-recite__quran%20v1.0.5-blue.svg)](https://pub.dev/packages/recite_quran)
